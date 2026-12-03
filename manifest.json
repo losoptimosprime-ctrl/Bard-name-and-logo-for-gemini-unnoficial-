@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Bard & Random Mod",
+  "version": "1.0",
+  "description": "Cambia de forma visual y temporal el nombre y el logo en Bard.",
+  "icons": {
+    "16": "Bard-Logo.png",
+    "48": "Bard-Logo.png",
+    "128": "Bard-Logo.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
