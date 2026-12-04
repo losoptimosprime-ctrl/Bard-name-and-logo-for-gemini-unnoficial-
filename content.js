@@ -1,100 +1,37 @@
 const DEFAULTS = {
-  nombre: "aguacate",
-  logoUrl: "https://www.gstatic.com/lamda/images/favicon_v1_150160cddff7f294ce30.svg"
+  nombre: "Bard",
+  logoUrl: "https://www.gstatic.com/lamda/images/favicon_v1_150160cddff7f294ce30.svg", // URL estable de Bard
+  logoEscala: 100,
+  logoOffsetX: 0,
+  logoOffsetY: 0,
+  logoFit: "contain",
+  colorAcento: "#9cd2ff",
+  tamanoInput: "48px",
+  fuenteTexto: "default"
 };
 
 const STORAGE_GLOBAL_KEY = "bard_mod_custom_config_v2";
 const STORAGE_SKILLS_KEY = "bard_mod_skills_identities_v1";
-const STORAGE_TRANS_CACHE_KEY = "bard_mod_i18n_cache_v1";
 const DELAY_PESTANA_MS = 5000;
+const MAX_DATA_URL_CHARS = 2_500_000; // ~1.8 MB aprox para no reventar localStorage
 
-function cargarCacheTraduccion() {
-  try {
-    const raw = localStorage.getItem(STORAGE_TRANS_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
+let timerPestanaId = null;
+let guardianTituloActivo = false;
 
-function guardarCacheTraduccion(cache) {
-  try {
-    localStorage.setItem(STORAGE_TRANS_CACHE_KEY, JSON.stringify(cache));
-  } catch {
-    // Ignorar errores de cuota en localStorage
-  }
-}
+function normalizarAjusteLogo(cfg = {}) {
+  const escalaNum = Number(cfg.logoEscala);
+  const offsetXNum = Number(cfg.logoOffsetX);
+  const offsetYNum = Number(cfg.logoOffsetY);
+  const fitVal = ["contain", "cover", "fill"].includes(cfg.logoFit)
+    ? cfg.logoFit
+    : DEFAULTS.logoFit;
 
-let cacheTraduccion = cargarCacheTraduccion();
-
-function obtenerIdiomaObjetivo() {
-  const htmlLang = (document.documentElement && document.documentElement.lang) || "";
-  const navLang = navigator.language || "es";
-  const base = (htmlLang || navLang).trim().toLowerCase();
-  if (!base) return "es";
-  return base.split("-")[0];
-}
-
-async function traducirConGoogle(texto, idiomaDestino = obtenerIdiomaObjetivo()) {
-  if (!texto || typeof texto !== "string") return texto;
-  const lang = (idiomaDestino || "es").toLowerCase().split("-")[0];
-  if (lang === "es") return texto;
-
-  if (!cacheTraduccion[lang]) {
-    cacheTraduccion[lang] = {};
-  }
-  if (cacheTraduccion[lang][texto]) {
-    return cacheTraduccion[lang][texto];
-  }
-
-  try {
-    const url =
-      "https://translate.googleapis.com/translate_a/single?client=gtx&sl=es&tl=" +
-      encodeURIComponent(lang) +
-      "&dt=t&q=" +
-      encodeURIComponent(texto);
-
-    const resp = await fetch(url);
-    if (!resp.ok) return texto;
-    const data = await resp.json();
-
-    if (Array.isArray(data) && Array.isArray(data[0])) {
-      const traducido = data[0]
-        .map((parte) => (Array.isArray(parte) && typeof parte[0] === "string" ? parte[0] : ""))
-        .join("")
-        .trim();
-
-      if (traducido) {
-        cacheTraduccion[lang][texto] = traducido;
-        guardarCacheTraduccion(cacheTraduccion);
-        return traducido;
-      }
-    }
-  } catch {
-    // Fallback silencioso al texto original si falla la red o el endpoint
-  }
-
-  return texto;
-}
-
-async function traducirElementosConDataI18n(raiz = document) {
-  const lang = obtenerIdiomaObjetivo();
-  const nodos = Array.from(raiz.querySelectorAll("[data-i18n-es]"));
-
-  for (const el of nodos) {
-    const original = el.getAttribute("data-i18n-es");
-    if (!original) continue;
-    if (lang === "es") {
-      el.textContent = original;
-      continue;
-    }
-    const traducido = await traducirConGoogle(original, lang);
-    if (el.isConnected) {
-      el.textContent = traducido;
-    }
-  }
+  return {
+    logoEscala: Number.isFinite(escalaNum) ? Math.min(300, Math.max(40, escalaNum)) : DEFAULTS.logoEscala,
+    logoOffsetX: Number.isFinite(offsetXNum) ? Math.min(50, Math.max(-50, offsetXNum)) : DEFAULTS.logoOffsetX,
+    logoOffsetY: Number.isFinite(offsetYNum) ? Math.min(50, Math.max(-50, offsetYNum)) : DEFAULTS.logoOffsetY,
+    logoFit: fitVal
+  };
 }
 
 function cargarConfigGlobal() {
@@ -103,35 +40,39 @@ function cargarConfigGlobal() {
     if (!raw) return { ...DEFAULTS };
     const parsed = JSON.parse(raw);
     const nombreGuardado = typeof parsed.nombre === "string" ? parsed.nombre.trim() : "";
+    const ajuste = normalizarAjusteLogo(parsed);
     return {
       nombre: nombreGuardado || DEFAULTS.nombre,
-      logoUrl: typeof parsed.logoUrl === "string" ? parsed.logoUrl.trim() : DEFAULTS.logoUrl
+      logoUrl: typeof parsed.logoUrl === "string" ? parsed.logoUrl.trim() : DEFAULTS.logoUrl,
+      ...ajuste,
+      colorAcento: typeof parsed.colorAcento === "string" ? parsed.colorAcento.trim() : DEFAULTS.colorAcento,
+      tamanoInput: typeof parsed.tamanoInput === "string" ? parsed.tamanoInput.trim() : DEFAULTS.tamanoInput,
+      fuenteTexto: typeof parsed.fuenteTexto === "string" ? parsed.fuenteTexto.trim() : DEFAULTS.fuenteTexto
     };
   } catch {
     return { ...DEFAULTS };
   }
 }
 
-let configGlobal = cargarConfigGlobal();
-const nombresAnteriores = new Set(["aguacate"]);
-let identidadesSkills = cargarIdentidadesSkills();
-let ultimaRutaVista = window.location.pathname;
-let timerPestanaId = null;
-let guardianTituloActivo = false;
-
 function guardarConfigGlobal(nuevaConfig) {
   const nombreLimpio = (nuevaConfig.nombre || "").trim() || DEFAULTS.nombre;
   const logoLimpio = (nuevaConfig.logoUrl || "").trim();
+  const ajuste = normalizarAjusteLogo(nuevaConfig);
+  const colorLimpio = (nuevaConfig.colorAcento || "").trim() || DEFAULTS.colorAcento;
+  const tamanoLimpio = (nuevaConfig.tamanoInput || "").trim() || DEFAULTS.tamanoInput;
+  const fuenteLimpia = (nuevaConfig.fuenteTexto || "").trim() || DEFAULTS.fuenteTexto;
 
-  nombresAnteriores.clear();
-  nombresAnteriores.add("aguacate");
-  if (configGlobal.nombre && configGlobal.nombre !== nombreLimpio && configGlobal.nombre !== "aguacate") {
+  if (configGlobal.nombre && configGlobal.nombre !== nombreLimpio && configGlobal.nombre !== "Gemini") {
     nombresAnteriores.add(configGlobal.nombre);
   }
 
   configGlobal = {
     nombre: nombreLimpio,
-    logoUrl: logoLimpio
+    logoUrl: logoLimpio,
+    ...ajuste,
+    colorAcento: colorLimpio,
+    tamanoInput: tamanoLimpio,
+    fuenteTexto: fuenteLimpia
   };
 
   try {
@@ -142,8 +83,9 @@ function guardarConfigGlobal(nuevaConfig) {
 }
 
 function borrarConfigGlobal() {
-  nombresAnteriores.clear();
-  nombresAnteriores.add("aguacate");
+  if (configGlobal.nombre && configGlobal.nombre !== DEFAULTS.nombre && configGlobal.nombre !== "Gemini") {
+    nombresAnteriores.add(configGlobal.nombre);
+  }
   configGlobal = { ...DEFAULTS };
   try {
     localStorage.removeItem(STORAGE_GLOBAL_KEY);
@@ -172,12 +114,40 @@ function guardarIdentidadesSkills(mapa) {
 }
 
 function borrarIdentidadSkill(claveSkill) {
+  const actual = identidadesSkills[claveSkill];
+  if (actual && actual.nombre && actual.nombre !== configGlobal.nombre) {
+    nombresAnteriores.add(actual.nombre);
+  }
+
   delete identidadesSkills[claveSkill];
   if (claveSkill !== "skill:draft_default" && identidadesSkills["skill:draft_default"]) {
+    const draft = identidadesSkills["skill:draft_default"];
+    if (draft.nombre && draft.nombre !== configGlobal.nombre) {
+      nombresAnteriores.add(draft.nombre);
+    }
     delete identidadesSkills["skill:draft_default"];
   }
+
   guardarIdentidadesSkills(identidadesSkills);
 }
+
+let configGlobal = cargarConfigGlobal();
+let identidadesSkills = cargarIdentidadesSkills();
+const nombresAnteriores = new Set(["Gemini"]);
+let ultimaRutaVista = window.location.pathname;
+
+function registrarNombresDeSkillsComoAnteriores() {
+  Object.values(identidadesSkills).forEach((item) => {
+    if (item && typeof item.nombre === "string") {
+      const n = item.nombre.trim();
+      if (n && n !== configGlobal.nombre && n !== "Gemini") {
+        nombresAnteriores.add(n);
+      }
+    }
+  });
+}
+
+registrarNombresDeSkillsComoAnteriores();
 
 function esPantallaSkills() {
   return window.location.pathname.includes("/customize/skills");
@@ -200,6 +170,10 @@ function obtenerClaveSkillActual() {
 function obtenerConfigActiva() {
   const nombreBase = (configGlobal.nombre || "").trim() || DEFAULTS.nombre;
   const logoBase = (configGlobal.logoUrl || "").trim() || DEFAULTS.logoUrl;
+  const ajusteBase = normalizarAjusteLogo(configGlobal);
+  const colorBase = (configGlobal.colorAcento || "").trim() || DEFAULTS.colorAcento;
+  const tamanoBase = (configGlobal.tamanoInput || "").trim() || DEFAULTS.tamanoInput;
+  const fuenteBase = (configGlobal.fuenteTexto || "").trim() || DEFAULTS.fuenteTexto;
 
   if (esPantallaSkills()) {
     const claveSkill = obtenerClaveSkillActual();
@@ -207,18 +181,35 @@ function obtenerConfigActiva() {
     if (identSkill) {
       const nombreSkill = typeof identSkill.nombre === "string" ? identSkill.nombre.trim() : "";
       const logoSkill = typeof identSkill.logoUrl === "string" ? identSkill.logoUrl.trim() : "";
+      const ajusteSkill = normalizarAjusteLogo({
+        logoEscala: identSkill.logoEscala ?? ajusteBase.logoEscala,
+        logoOffsetX: identSkill.logoOffsetX ?? ajusteBase.logoOffsetX,
+        logoOffsetY: identSkill.logoOffsetY ?? ajusteBase.logoOffsetY,
+        logoFit: identSkill.logoFit ?? ajusteBase.logoFit
+      });
+      const colorSkill = typeof identSkill.colorAcento === "string" ? identSkill.colorAcento.trim() : "";
+      const tamanoSkill = typeof identSkill.tamanoInput === "string" ? identSkill.tamanoInput.trim() : "";
+      const fuenteSkill = typeof identSkill.fuenteTexto === "string" ? identSkill.fuenteTexto.trim() : "";
       return {
         esSkill: true,
         claveSkill,
         nombre: nombreSkill || nombreBase,
-        logoUrl: logoSkill || logoBase
+        logoUrl: logoSkill || logoBase,
+        ...ajusteSkill,
+        colorAcento: colorSkill || colorBase,
+        tamanoInput: tamanoSkill || tamanoBase,
+        fuenteTexto: fuenteSkill || fuenteBase
       };
     }
     return {
       esSkill: true,
       claveSkill,
       nombre: nombreBase,
-      logoUrl: logoBase
+      logoUrl: logoBase,
+      ...ajusteBase,
+      colorAcento: colorBase,
+      tamanoInput: tamanoBase,
+      fuenteTexto: fuenteBase
     };
   }
 
@@ -226,28 +217,73 @@ function obtenerConfigActiva() {
     esSkill: false,
     claveSkill: null,
     nombre: nombreBase,
-    logoUrl: logoBase
+    logoUrl: logoBase,
+    ...ajusteBase,
+    colorAcento: colorBase,
+    tamanoInput: tamanoBase,
+    fuenteTexto: fuenteBase
   };
 }
 
-function esElementoDeInterfazDeMarca(el) {
-  if (!el) return false;
-  if (el.closest("#bard-secret-modal")) return false;
-  if (el.closest("header, nav, [role='banner'], [role='navigation']")) return true;
-  if (el.matches('div.ql-editor[role="textbox"], div.ql-editor, textarea, input')) return true;
-  const texto = (el.textContent || "").trim();
-  if (texto.includes("es una IA y puede cometer errores") || texto.includes("is an AI and can make mistakes")) {
-    return true;
-  }
-  return false;
+function construirCssAjusteLogo(ajuste) {
+  const { logoEscala, logoOffsetX, logoOffsetY, logoFit } = normalizarAjusteLogo(ajuste);
+  const factor = (logoEscala / 100).toFixed(2);
+  const tx = `${logoOffsetX}%`;
+  const ty = `${logoOffsetY}%`;
+  return {
+    transform: `translate(${tx}, ${ty}) scale(${factor})`,
+    objectFit: logoFit,
+    backgroundSize: logoFit === "cover" ? "cover" : logoFit === "fill" ? "100% 100%" : "contain",
+    backgroundPosition: `${50 + logoOffsetX}% ${50 + logoOffsetY}%`
+  };
 }
 
-function reemplazarNombreEnMarca(texto, nombreObjetivo) {
+function aplicarEstilosGlobalesLogo(activa) {
+  if (!document.head) return;
+  let styleEl = document.getElementById("bard-custom-logo-style");
+  if (!styleEl) {
+    styleEl = document.createElement("style");
+    styleEl.id = "bard-custom-logo-style";
+    document.head.appendChild(styleEl);
+  }
+
+  const ajuste = normalizarAjusteLogo(activa);
+  const estilos = construirCssAjusteLogo(ajuste);
+  const escalaPct = ajuste.logoEscala;
+
+  // Si agrandamos más de 100%, también permitimos crecer un poco el tamaño base para que no quede encerrado
+  const sizeBoost = escalaPct > 100 ? `${Math.round(24 * (escalaPct / 100))}px` : "auto";
+
+  styleEl.textContent = `
+    [data-bard-custom-logo="1"] {
+      transform: ${estilos.transform} !important;
+      transform-origin: center center !important;
+      object-fit: ${estilos.objectFit} !important;
+      max-width: none !important;
+      max-height: none !important;
+      ${escalaPct > 100 ? `min-width: ${sizeBoost} !important; min-height: ${sizeBoost} !important;` : ""}
+    }
+  `;
+}
+
+function aplicarAjusteAElementoImg(imgEl, ajuste) {
+  if (!imgEl) return;
+  const estilos = construirCssAjusteLogo(ajuste);
+  imgEl.style.setProperty("transform", estilos.transform, "important");
+  imgEl.style.setProperty("object-fit", estilos.objectFit, "important");
+  imgEl.style.setProperty("transform-origin", "center center", "important");
+  imgEl.style.setProperty("max-width", "none", "important");
+  imgEl.style.setProperty("max-height", "none", "important");
+}
+
+function reemplazarNombre(texto, nombreObjetivo) {
   if (typeof texto !== "string" || !texto || !nombreObjetivo) return texto;
+  registrarNombresDeSkillsComoAnteriores();
 
   let resultado = texto;
-  if (resultado.includes("aguacate")) {
-    resultado = resultado.replaceAll("aguacate", nombreObjetivo);
+
+  if (resultado.includes("Gemini")) {
+    resultado = resultado.replaceAll("Gemini", nombreObjetivo);
   }
 
   for (const anterior of nombresAnteriores) {
@@ -259,29 +295,202 @@ function reemplazarNombreEnMarca(texto, nombreObjetivo) {
   return resultado;
 }
 
-function actualizarFavicon(urlLogo) {
-  if (!urlLogo || !document.head) return;
+function aplicarColorAcento(color) {
+  if (!color) return;
+
+  let styleEl = document.getElementById("bard-custom-accent-style");
+  if (!styleEl) {
+    styleEl = document.createElement("style");
+    styleEl.id = "bard-custom-accent-style";
+    document.head.appendChild(styleEl);
+  }
+
+  const r = parseInt(color.slice(1, 3), 16);
+  const g = parseInt(color.slice(3, 5), 16);
+  const b = parseInt(color.slice(5, 7), 16);
+  const brillo = (r * 299 + g * 587 + b * 114) / 1000;
+  const colorTexto = brillo > 150 ? "#000000" : "#ffffff";
+
+  styleEl.textContent = `
+    :root, body, html {
+      --mat-sys-primary: ${color} !important;
+      --mat-sys-on-primary: ${colorTexto} !important;
+      --mat-button-filled-container-color: ${color} !important;
+      --mat-button-filled-label-text-color: ${colorTexto} !important;
+      --gem-sys-color--primary: ${color} !important;
+      --gem-sys-color--on-primary: ${colorTexto} !important;
+      --gem-sys-color--primary-container: ${color} !important;
+      --gem-sys-color--on-primary-container: ${colorTexto} !important;
+    }
+
+    .mat-mdc-unelevated-button,
+    .mat-mdc-button,
+    button[aria-label="Enviar mensaje"],
+    button[aria-label="Send message"],
+    button[aria-label*="Enviar"],
+    button[aria-label*="Send"],
+    button[aria-label*="Cambiar a plan"],
+    button[aria-label*="Change plan"] {
+      background: ${color} !important;
+      background-color: ${color} !important;
+      color: ${colorTexto} !important;
+      border-color: ${color} !important;
+    }
+
+    .mat-mdc-unelevated-button svg,
+    .mat-mdc-unelevated-button path,
+    .mat-mdc-button svg,
+    .mat-mdc-button path {
+      fill: ${colorTexto} !important;
+      color: ${colorTexto} !important;
+    }
+  `;
+}
+
+function aplicarTamanoInput(tamano) {
+  if (!tamano) return;
+
+  let styleEl = document.getElementById("bard-custom-input-size");
+  if (!styleEl) {
+    styleEl = document.createElement("style");
+    styleEl.id = "bard-custom-input-size";
+    document.head.appendChild(styleEl);
+  }
+
+  styleEl.textContent = `
+    .ql-editor, 
+    div[contenteditable="true"],
+    .text-input-field {
+      min-height: ${tamano} !important;
+      max-height: 80vh !important;
+      overflow-y: auto !important;
+    }
+  `;
+}
+
+function aplicarFuenteTexto(fuente) {
+  if (!fuente) return;
+
+  let styleEl = document.getElementById("bard-custom-font-style");
+  if (!styleEl) {
+    styleEl = document.createElement("style");
+    styleEl.id = "bard-custom-font-style";
+    document.head.appendChild(styleEl);
+  }
+
+  if (fuente === "default") {
+    styleEl.textContent = "";
+    return;
+  }
+
+  const fuentesMapeadas = {
+    "roboto": "'Roboto', sans-serif",
+    "arial": "Arial, sans-serif",
+    "verdana": "Verdana, sans-serif",
+    "courier": "'Courier New', monospace",
+    "georgia": "Georgia, serif",
+    "comic": "'Comic Sans MS', cursive, sans-serif"
+  };
+
+  const fuenteReal = fuentesMapeadas[fuente] || fuente;
+
+  styleEl.textContent = `
+    body, p, div, span, textarea, input, .ql-editor {
+      font-family: ${fuenteReal} !important;
+    }
+  `;
+}
+
+function renderizarFaviconAjustado(activa, callback) {
+  const urlLogo = activa && activa.logoUrl ? activa.logoUrl : "";
+  if (!urlLogo) return;
+
+  const { logoEscala, logoOffsetX, logoOffsetY, logoFit } = normalizarAjusteLogo(activa);
+  const sinAjuste = logoEscala === 100 && logoOffsetX === 0 && logoOffsetY === 0 && logoFit === "contain";
+  if (sinAjuste || urlLogo.startsWith("data:image/svg+xml")) {
+    callback(urlLogo);
+    return;
+  }
+
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.onload = () => {
+    try {
+      const size = 64;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        callback(urlLogo);
+        return;
+      }
+
+      ctx.clearRect(0, 0, size, size);
+      ctx.save();
+      ctx.translate(size / 2 + (logoOffsetX / 100) * size, size / 2 + (logoOffsetY / 100) * size);
+      ctx.scale(logoEscala / 100, logoEscala / 100);
+
+      let dw = size;
+      let dh = size;
+      if (logoFit === "contain") {
+        const ratio = Math.min(size / (img.width || size), size / (img.height || size));
+        dw = (img.width || size) * ratio;
+        dh = (img.height || size) * ratio;
+      } else if (logoFit === "cover") {
+        const ratio = Math.max(size / (img.width || size), size / (img.height || size));
+        dw = (img.width || size) * ratio;
+        dh = (img.height || size) * ratio;
+      }
+
+      ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+      ctx.restore();
+      callback(canvas.toDataURL("image/png"));
+    } catch {
+      callback(urlLogo);
+    }
+  };
+  img.onerror = () => callback(urlLogo);
+  img.src = urlLogo;
+}
+
+function actualizarFaviconConHref(hrefFinal) {
+  if (!hrefFinal || !document.head) return;
 
   const iconos = document.querySelectorAll("link[rel*='icon'], link[rel='shortcut icon']");
   if (iconos.length === 0) {
     const nuevoLink = document.createElement("link");
     nuevoLink.rel = "icon";
     nuevoLink.setAttribute("data-bard-custom-favicon", "1");
-    nuevoLink.setAttribute("href", urlLogo);
+    nuevoLink.setAttribute("href", hrefFinal);
     document.head.appendChild(nuevoLink);
     return;
   }
 
   iconos.forEach((icono) => {
     icono.setAttribute("data-bard-custom-favicon", "1");
-    if (icono.getAttribute("href") !== urlLogo) {
-      icono.setAttribute("href", urlLogo);
+    if (icono.getAttribute("href") !== hrefFinal) {
+      icono.setAttribute("href", hrefFinal);
     }
   });
 }
 
+function actualizarFavicon(activa) {
+  const urlLogo = typeof activa === "string" ? activa : activa && activa.logoUrl;
+  if (!urlLogo || !document.head) return;
+
+  if (typeof activa === "string") {
+    actualizarFaviconConHref(urlLogo);
+    return;
+  }
+
+  renderizarFaviconAjustado(activa, (hrefFinal) => {
+    actualizarFaviconConHref(hrefFinal);
+  });
+}
+
 function aplicarTituloSoloNombre(nombreObjetivo) {
-  if (!nombreObjetivo || nombreObjetivo === "aguacate") return;
+  if (!nombreObjetivo || nombreObjetivo === "Gemini") return;
   if (document.title !== nombreObjetivo) {
     document.title = nombreObjetivo;
   }
@@ -294,7 +503,7 @@ function aplicarTituloSoloNombre(nombreObjetivo) {
 function sincronizarPestana(activa) {
   if (!activa) return;
   if (activa.logoUrl) {
-    actualizarFavicon(activa.logoUrl);
+    actualizarFavicon(activa);
   }
   aplicarTituloSoloNombre(activa.nombre);
 }
@@ -305,7 +514,7 @@ function iniciarGuardianTitulo() {
 
   const mantenerSoloNombre = () => {
     const activa = obtenerConfigActiva();
-    if (activa.nombre && activa.nombre !== "aguacate") {
+    if (activa.nombre && activa.nombre !== "Gemini") {
       aplicarTituloSoloNombre(activa.nombre);
     }
   };
@@ -343,23 +552,46 @@ const OPCIONES_OBS = {
   attributeFilter: ["data-placeholder", "aria-label", "title", "src", "class"]
 };
 
-function esLogoDeLaPagina(img) {
-  if (!img || img.closest("#bard-secret-modal")) return false;
-  if (img.closest('link[rel*="icon"]')) return false;
+function esLogoDeLaPagina(el) {
+  if (!el || typeof el.closest !== "function" || el.closest("#bard-secret-modal")) return false;
+  if (el.closest('link[rel*="icon"]')) return false;
 
-  const src = img.getAttribute("src") || "";
-  const alt = (img.getAttribute("alt") || "").toLowerCase();
-  const enBarraSuperiorOLateral = Boolean(img.closest("header, nav, [role='banner'], [role='navigation']"));
+  if (el.dataset && el.dataset.bardCustomLogo === "1") return true;
+
+  const src = el.getAttribute("src") || "";
+  const alt = (el.getAttribute("alt") || "").toLowerCase();
+  const cls = (typeof el.className === "string" ? el.className : "").toLowerCase();
+  const role = (el.getAttribute("role") || "").toLowerCase();
+
+  const activa = obtenerConfigActiva();
+  if (activa && activa.logoUrl && src === activa.logoUrl) {
+    if (el.dataset) el.dataset.bardCustomLogo = "1";
+    return true;
+  }
+
+  const enBarraSuperiorOLateral = Boolean(
+    el.closest("header, nav, [role='banner'], [role='navigation'], .side-nav, .top-bar, mat-toolbar, .mat-toolbar")
+  );
 
   return (
-    img.dataset.bardCustomLogo === "1" ||
-    img.classList.contains("sparkle-image") ||
+    cls.includes("sparkle") ||
+    cls.includes("logo") ||
     src.includes("gstatic.com/lamda/images/") ||
     src.includes("gemini_sparkle") ||
     src.includes("favicon_v1_") ||
     alt.includes("gemini") ||
     alt.includes("bard") ||
-    (enBarraSuperiorOLateral && img.width > 0 && img.width <= 64)
+    role === "img" ||
+    (enBarraSuperiorOLateral && ((el.width > 0 && el.width <= 100) || !el.width))
+  );
+}
+
+function esMensajeDelUsuario(el) {
+  if (!el || typeof el.closest !== "function") return false;
+  return Boolean(
+    el.closest(
+      ".user-query, .query-text, [data-test-id*='user'], [class*='user-query'], [class*='query-content']"
+    )
   );
 }
 
@@ -444,15 +676,15 @@ function aplicarEstiloModal(overlay, card) {
   card.querySelectorAll("[data-role='label']").forEach((el) => {
     el.style.color = t.cancelText;
   });
-  card.querySelectorAll("input").forEach((inp) => {
+  card.querySelectorAll("input[type='text'], input[type='url'], select").forEach((inp) => {
     inp.style.background = t.inputBg;
     inp.style.color = t.inputText;
     inp.style.border = `1px solid ${t.border}`;
   });
-  const preview = card.querySelector("#bsm-preview");
-  if (preview) {
-    preview.style.background = t.inputBg;
-    preview.style.border = `1px solid ${t.border}`;
+  const previewWrap = card.querySelector("#bsm-preview-wrap");
+  if (previewWrap) {
+    previewWrap.style.background = t.inputBg;
+    previewWrap.style.border = `1px solid ${t.border}`;
   }
   card.querySelectorAll("[data-role='preset']").forEach((btn) => {
     btn.style.background = t.presetBg;
@@ -497,7 +729,6 @@ function inyectarBotonEnMenuSkills() {
   const btn = document.createElement("button");
   btn.id = "bard-skill-identity-btn";
   btn.type = "button";
-  btn.setAttribute("data-i18n-es", "Foto y nombre");
   btn.textContent = "Foto y nombre";
   Object.assign(btn.style, {
     padding: "8px 14px",
@@ -524,8 +755,6 @@ function inyectarBotonEnMenuSkills() {
   } else {
     contenedor.appendChild(btn);
   }
-
-  traducirElementosConDataI18n(contenedor);
 }
 
 function aplicarCambios(opciones = {}) {
@@ -536,76 +765,109 @@ function aplicarCambios(opciones = {}) {
   }
 
   try {
-    inyectarBotonEnMenuSkills();
+    try { inyectarBotonEnMenuSkills(); } catch (e) { console.warn("Error botón skills:", e); }
 
     const activa = obtenerConfigActiva();
     const nombreObjetivo = activa.nombre;
+    const estilosLogo = construirCssAjusteLogo(activa);
+
+    try { aplicarEstilosGlobalesLogo(activa); } catch (e) { console.warn("Error estilos logo:", e); }
+    try { aplicarColorAcento(activa.colorAcento); } catch (e) { console.warn("Error color acento:", e); }
+    try { aplicarTamanoInput(activa.tamanoInput); } catch (e) { console.warn("Error tamaño input:", e); }
+    try { aplicarFuenteTexto(activa.fuenteTexto); } catch (e) { console.warn("Error fuente:", e); }
 
     if (opciones.sincronizarPestanaAhora) {
-      sincronizarPestana(activa);
+      try { sincronizarPestana(activa); } catch (e) { console.warn("Error pestaña:", e); }
     }
 
-    const modalExistente = document.getElementById("bard-secret-modal");
-    if (modalExistente && modalExistente._cardRef) {
-      aplicarEstiloModal(modalExistente, modalExistente._cardRef);
-    }
+    try {
+      const modalExistente = document.getElementById("bard-secret-modal");
+      if (modalExistente && modalExistente._cardRef) {
+        aplicarEstiloModal(modalExistente, modalExistente._cardRef);
+      }
+    } catch (e) { console.warn("Error estilo modal:", e); }
 
-    if (activa.logoUrl) {
-      document.querySelectorAll("img").forEach((img) => {
-        if (!esLogoDeLaPagina(img)) return;
-        img.dataset.bardCustomLogo = "1";
-        if (img.getAttribute("src") !== activa.logoUrl) {
-          img.setAttribute("src", activa.logoUrl);
+    try {
+      if (activa.logoUrl) {
+        document.querySelectorAll("img, div[role='img'], .sparkle-image, .logo").forEach((el) => {
+          if (!esLogoDeLaPagina(el)) return;
+          el.dataset.bardCustomLogo = "1";
+
+          if (el.tagName.toLowerCase() === "img") {
+            if (el.getAttribute("src") !== activa.logoUrl) {
+              el.setAttribute("src", activa.logoUrl);
+            }
+            aplicarAjusteAElementoImg(el, activa);
+          } else {
+            el.style.setProperty("background-image", `url("${activa.logoUrl}")`, "important");
+            el.style.setProperty("background-size", estilosLogo.backgroundSize, "important");
+            el.style.setProperty("background-repeat", "no-repeat", "important");
+            el.style.setProperty("background-position", estilosLogo.backgroundPosition, "important");
+            el.style.setProperty("transform", estilosLogo.transform, "important");
+          }
+
+          if (el.hasAttribute("alt")) {
+            const altActual = el.getAttribute("alt");
+            const nuevoAlt = reemplazarNombre(altActual, nombreObjetivo) || nombreObjetivo;
+            if (altActual !== nuevoAlt) {
+              el.setAttribute("alt", nuevoAlt);
+            }
+          }
+        });
+      }
+    } catch (e) { console.warn("Error aplicando logos:", e); }
+
+    try {
+      document.querySelectorAll('div.ql-editor[role="textbox"], div.ql-editor, textarea, input').forEach((el) => {
+        if (el.closest("#bard-secret-modal")) return;
+        ["data-placeholder", "placeholder", "aria-label"].forEach((attr) => {
+          if (el.hasAttribute(attr)) {
+            const val = el.getAttribute(attr);
+            const nuevo = reemplazarNombre(val, nombreObjetivo);
+            if (val !== nuevo) el.setAttribute(attr, nuevo);
+          }
+        });
+      });
+
+      document.querySelectorAll("[aria-label], [title]").forEach((el) => {
+        if (el.closest("#bard-secret-modal")) return;
+        ["aria-label", "title"].forEach((attr) => {
+          if (el.hasAttribute(attr)) {
+            const val = el.getAttribute(attr);
+            const nuevo = reemplazarNombre(val, nombreObjetivo);
+            if (val !== nuevo) el.setAttribute(attr, nuevo);
+          }
+        });
+      });
+    } catch (e) { console.warn("Error atributos:", e); }
+
+    try {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let nodo;
+      while ((nodo = walker.nextNode())) {
+        const padre = nodo.parentElement;
+        if (!padre || padre.closest("#bard-secret-modal")) continue;
+        const etiqueta = padre.tagName;
+        if (
+          etiqueta === "SCRIPT" ||
+          etiqueta === "STYLE" ||
+          etiqueta === "CODE" ||
+          etiqueta === "PRE" ||
+          padre.isContentEditable ||
+          padre.closest("code, pre") ||
+          esMensajeDelUsuario(padre)
+        ) {
+          continue;
         }
-        if (img.hasAttribute("alt")) {
-          const altActual = img.getAttribute("alt");
-          const nuevoAlt = reemplazarNombreEnMarca(altActual, nombreObjetivo) || nombreObjetivo;
-          if (altActual !== nuevoAlt) {
-            img.setAttribute("alt", nuevoAlt);
+
+        if (nodo.nodeValue) {
+          const nuevo = reemplazarNombre(nodo.nodeValue, nombreObjetivo);
+          if (nodo.nodeValue !== nuevo) {
+            nodo.nodeValue = nuevo;
           }
         }
-      });
-    }
-
-    document.querySelectorAll('div.ql-editor[role="textbox"], div.ql-editor, textarea, input').forEach((el) => {
-      if (el.closest("#bard-secret-modal")) return;
-      ["data-placeholder", "placeholder", "aria-label"].forEach((attr) => {
-        if (el.hasAttribute(attr)) {
-          const val = el.getAttribute(attr);
-          const nuevo = reemplazarNombreEnMarca(val, nombreObjetivo);
-          if (val !== nuevo) el.setAttribute(attr, nuevo);
-        }
-      });
-    });
-
-    document.querySelectorAll("[aria-label], [title]").forEach((el) => {
-      if (el.closest("#bard-secret-modal")) return;
-      if (!esElementoDeInterfazDeMarca(el)) return;
-      ["aria-label", "title"].forEach((attr) => {
-        if (el.hasAttribute(attr)) {
-          const val = el.getAttribute(attr);
-          const nuevo = reemplazarNombreEnMarca(val, nombreObjetivo);
-          if (val !== nuevo) el.setAttribute(attr, nuevo);
-        }
-      });
-    });
-
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    let nodo;
-    while ((nodo = walker.nextNode())) {
-      const padre = nodo.parentElement;
-      if (!padre || padre.closest("#bard-secret-modal")) continue;
-      const etiqueta = padre.tagName;
-      if (etiqueta === "SCRIPT" || etiqueta === "STYLE" || padre.isContentEditable) continue;
-      if (!esElementoDeInterfazDeMarca(padre)) continue;
-
-      if (nodo.nodeValue) {
-        const nuevo = reemplazarNombreEnMarca(nodo.nodeValue, nombreObjetivo);
-        if (nodo.nodeValue !== nuevo) {
-          nodo.nodeValue = nuevo;
-        }
       }
-    }
+    } catch (e) { console.warn("Error TreeWalker:", e); }
   } finally {
     if (observador && document.body) {
       observador.observe(document.body, OPCIONES_OBS);
@@ -621,9 +883,6 @@ function programarActualizacion(delay = 80, opciones = {}) {
   }, delay);
 }
 
-// ==========================================
-// MENÚ SECRETO (Ctrl + Shift + B / Triple Clic / Botón Skill)
-// ==========================================
 function abrirMenuSecreto(opciones = {}) {
   const existente = document.getElementById("bard-secret-modal");
   if (existente) {
@@ -636,6 +895,7 @@ function abrirMenuSecreto(opciones = {}) {
   const baseActual = modoSkill
     ? (identidadesSkills[claveSkill] || identidadesSkills["skill:draft_default"] || configGlobal)
     : configGlobal;
+  const ajusteActual = normalizarAjusteLogo(baseActual);
 
   const overlay = document.createElement("div");
   overlay.id = "bard-secret-modal";
@@ -655,7 +915,9 @@ function abrirMenuSecreto(opciones = {}) {
   Object.assign(card.style, {
     borderRadius: "18px",
     padding: "22px",
-    width: "min(430px, 92vw)",
+    width: "min(450px, 92vw)",
+    maxHeight: "88vh",
+    overflowY: "auto",
     transition: "background 0.2s ease, color 0.2s ease, border-color 0.2s ease"
   });
 
@@ -670,47 +932,120 @@ function abrirMenuSecreto(opciones = {}) {
   card.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px;">
       <div style="display:flex;align-items:center;gap:10px;">
-        <img id="bsm-preview" src="${baseActual.logoUrl || configGlobal.logoUrl || DEFAULTS.logoUrl}" alt="Preview"
-             style="width:28px;height:28px;object-fit:contain;border-radius:6px;padding:3px;" />
+        <div id="bsm-preview-wrap" style="width:36px;height:36px;border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+          <img id="bsm-preview" src="${(baseActual.logoUrl || configGlobal.logoUrl || DEFAULTS.logoUrl).replace(/"/g, "&quot;")}" alt="Preview"
+               style="width:100%;height:100%;display:block;" />
+        </div>
         <div>
-          <div data-role="title" data-i18n-es="${tituloModal}" style="font-size:16px;font-weight:600;">${tituloModal}</div>
-          <div data-role="muted" data-i18n-es="${subtituloModal}" style="font-size:11px;">${subtituloModal}</div>
+          <div data-role="title" style="font-size:16px;font-weight:600;">${tituloModal}</div>
+          <div data-role="muted" style="font-size:11px;">${subtituloModal}</div>
         </div>
       </div>
       <button id="bsm-close" data-role="muted" style="background:transparent;border:none;font-size:20px;cursor:pointer;line-height:1;">&times;</button>
     </div>
 
-    <label data-role="label" data-i18n-es="Nombre de la IA" style="display:block;font-size:12px;margin-bottom:6px;">Nombre de la IA</label>
+    <label data-role="label" style="display:block;font-size:12px;margin-bottom:6px;">Nombre de la IA</label>
     <input id="bsm-name" type="text" value="${(baseActual.nombre || "").replace(/"/g, "&quot;")}"
-           placeholder="Ej: aguacate, Jarvis..."
+           placeholder="Ej: Bard, Jarvis, ChatGPT..."
            style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;font-size:14px;margin-bottom:14px;outline:none;" />
 
-    <label data-role="label" data-i18n-es="URL de imagen web para el logo" style="display:block;font-size:12px;margin-bottom:6px;">URL de imagen web para el logo</label>
-    <input id="bsm-logo" type="url" value="${(baseActual.logoUrl || "").replace(/"/g, "&quot;")}"
-           placeholder="https://ejemplo.com/logo.png"
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+      <label data-role="label" style="display:block;font-size:12px;">URL o imagen importada para el logo</label>
+      <div style="display:flex;gap:6px;">
+        <button id="bsm-import-img" data-role="preset" type="button"
+                style="padding:4px 9px;border-radius:7px;font-size:11px;cursor:pointer;">
+          Importar imagen
+        </button>
+        <input id="bsm-file-input" type="file" accept="image/*" style="display:none;" />
+      </div>
+    </div>
+    <input id="bsm-logo" type="text" value="${(baseActual.logoUrl || "").replace(/"/g, "&quot;")}"
+           placeholder="https://ejemplo.com/logo.gif o usa Importar imagen"
+           style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;font-size:13px;margin-bottom:6px;outline:none;" />
+    <div id="bsm-img-status" data-role="muted" style="font-size:11px;margin-bottom:12px;min-height:14px;"></div>
+
+    <div style="padding:10px 12px;border-radius:12px;border:1px solid rgba(128,128,128,0.25);margin-bottom:14px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+        <span data-role="label" style="font-size:12px;font-weight:500;">Ajustar imagen</span>
+        <button id="bsm-reset-img-adjust" data-role="preset" type="button"
+                style="padding:3px 8px;border-radius:6px;font-size:11px;cursor:pointer;">
+          Centrar / 100%
+        </button>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px;">
+        <div>
+          <label data-role="muted" style="display:block;font-size:11px;margin-bottom:3px;">
+            Escala: <span id="bsm-scale-val">${ajusteActual.logoEscala}%</span>
+          </label>
+          <input id="bsm-scale" type="range" min="40" max="300" step="5" value="${ajusteActual.logoEscala}"
+                 style="width:100%;cursor:pointer;" />
+        </div>
+        <div>
+          <label data-role="muted" style="display:block;font-size:11px;margin-bottom:3px;">Ajuste</label>
+          <select id="bsm-fit" style="width:100%;box-sizing:border-box;padding:6px 8px;border-radius:8px;font-size:12px;cursor:pointer;">
+            <option value="contain" ${ajusteActual.logoFit === "contain" ? "selected" : ""}>Contener (contain)</option>
+            <option value="cover" ${ajusteActual.logoFit === "cover" ? "selected" : ""}>Cubrir (cover)</option>
+            <option value="fill" ${ajusteActual.logoFit === "fill" ? "selected" : ""}>Estirar (fill)</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div>
+          <label data-role="muted" style="display:block;font-size:11px;margin-bottom:3px;">
+            Mover X: <span id="bsm-x-val">${ajusteActual.logoOffsetX}%</span>
+          </label>
+          <input id="bsm-offset-x" type="range" min="-50" max="50" step="2" value="${ajusteActual.logoOffsetX}"
+                 style="width:100%;cursor:pointer;" />
+        </div>
+        <div>
+          <label data-role="muted" style="display:block;font-size:11px;margin-bottom:3px;">
+            Mover Y: <span id="bsm-y-val">${ajusteActual.logoOffsetY}%</span>
+          </label>
+          <input id="bsm-offset-y" type="range" min="-50" max="50" step="2" value="${ajusteActual.logoOffsetY}"
+                 style="width:100%;cursor:pointer;" />
+        </div>
+      </div>
+    </div>
+
+    <label data-role="label" style="display:block;font-size:12px;margin-bottom:6px;">Color de Acento</label>
+    <input id="bsm-accent" type="color" value="${baseActual.colorAcento || DEFAULTS.colorAcento}"
+           style="width:100%;box-sizing:border-box;padding:2px 4px;height:40px;border-radius:10px;font-size:14px;margin-bottom:14px;outline:none;cursor:pointer;background:transparent;" />
+
+    <label data-role="label" style="display:block;font-size:12px;margin-bottom:6px;">Tamaño de la caja de texto (ej. 48px, 100px)</label>
+    <input id="bsm-input-size" type="text" value="${baseActual.tamanoInput || DEFAULTS.tamanoInput}"
+           placeholder="Ej: 60px"
            style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;font-size:13px;margin-bottom:14px;outline:none;" />
 
+    <label data-role="label" style="display:block;font-size:12px;margin-bottom:6px;">Fuente de texto</label>
+    <select id="bsm-font" style="width:100%;box-sizing:border-box;padding:10px 12px;border-radius:10px;font-size:13px;margin-bottom:16px;outline:none;cursor:pointer;">
+      <option value="default" ${baseActual.fuenteTexto === "default" ? "selected" : ""}>Predeterminada de Gemini</option>
+      <option value="roboto" ${baseActual.fuenteTexto === "roboto" ? "selected" : ""}>Roboto</option>
+      <option value="arial" ${baseActual.fuenteTexto === "arial" ? "selected" : ""}>Arial</option>
+      <option value="verdana" ${baseActual.fuenteTexto === "verdana" ? "selected" : ""}>Verdana</option>
+      <option value="georgia" ${baseActual.fuenteTexto === "georgia" ? "selected" : ""}>Georgia</option>
+      <option value="courier" ${baseActual.fuenteTexto === "courier" ? "selected" : ""}>Courier New (Mono)</option>
+      <option value="comic" ${baseActual.fuenteTexto === "comic" ? "selected" : ""}>Comic Sans MS</option>
+    </select>
+
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
-      <button id="bsm-preset-bard" data-role="preset" data-i18n-es="Preset aguacate" type="button"
+      <button id="bsm-preset-bard" data-role="preset" type="button"
               style="padding:6px 10px;border-radius:8px;font-size:12px;cursor:pointer;">
-        Preset aguacate
+        Preset Bard
       </button>
-      <button id="bsm-preset-gemini" data-role="preset" data-i18n-es="Restaurar aguacate" type="button"
-              style="padding:6px 10px;border-radius:8px;font-size:12px;cursor:pointer;">
-        Restaurar aguacate
-      </button>
-      <button id="bsm-delete" data-i18n-es="${textoBorrar}" type="button"
+      <button id="bsm-delete" type="button"
               style="padding:6px 10px;border-radius:8px;font-size:12px;font-weight:500;cursor:pointer;margin-left:auto;">
         ${textoBorrar}
       </button>
     </div>
 
     <div style="display:flex;justify-content:flex-end;gap:10px;">
-      <button id="bsm-cancel" data-i18n-es="Cancelar" type="button"
+      <button id="bsm-cancel" type="button"
               style="padding:9px 14px;border-radius:10px;background:transparent;font-size:13px;cursor:pointer;">
         Cancelar
       </button>
-      <button id="bsm-save" data-i18n-es="Aplicar y guardar" type="button"
+      <button id="bsm-save" type="button"
               style="padding:9px 16px;border-radius:10px;border:none;font-weight:600;font-size:13px;cursor:pointer;">
         Aplicar y guardar
       </button>
@@ -720,27 +1055,106 @@ function abrirMenuSecreto(opciones = {}) {
   overlay.appendChild(card);
   document.body.appendChild(overlay);
   aplicarEstiloModal(overlay, card);
-  traducirElementosConDataI18n(card);
 
   const inputName = card.querySelector("#bsm-name");
   const inputLogo = card.querySelector("#bsm-logo");
+  const btnImportImg = card.querySelector("#bsm-import-img");
+  const fileInput = card.querySelector("#bsm-file-input");
+  const imgStatus = card.querySelector("#bsm-img-status");
+  const btnResetAdjust = card.querySelector("#bsm-reset-img-adjust");
+  const inputScale = card.querySelector("#bsm-scale");
+  const inputFit = card.querySelector("#bsm-fit");
+  const inputOffsetX = card.querySelector("#bsm-offset-x");
+  const inputOffsetY = card.querySelector("#bsm-offset-y");
+  const scaleVal = card.querySelector("#bsm-scale-val");
+  const xVal = card.querySelector("#bsm-x-val");
+  const yVal = card.querySelector("#bsm-y-val");
+  const inputAccent = card.querySelector("#bsm-accent");
+  const inputSize = card.querySelector("#bsm-input-size");
+  const inputFont = card.querySelector("#bsm-font");
   const previewImg = card.querySelector("#bsm-preview");
 
-  inputLogo.addEventListener("input", () => {
+  const actualizarVistaPrevia = () => {
     const url = inputLogo.value.trim();
     previewImg.src = url || configGlobal.logoUrl || DEFAULTS.logoUrl;
+    const ajuste = normalizarAjusteLogo({
+      logoEscala: inputScale.value,
+      logoOffsetX: inputOffsetX.value,
+      logoOffsetY: inputOffsetY.value,
+      logoFit: inputFit.value
+    });
+    scaleVal.textContent = `${ajuste.logoEscala}%`;
+    xVal.textContent = `${ajuste.logoOffsetX}%`;
+    yVal.textContent = `${ajuste.logoOffsetY}%`;
+    aplicarAjusteAElementoImg(previewImg, ajuste);
+  };
+
+  actualizarVistaPrevia();
+
+  inputLogo.addEventListener("input", () => {
+    imgStatus.textContent = inputLogo.value.trim().startsWith("data:image/")
+      ? "Imagen importada cargada"
+      : "";
+    actualizarVistaPrevia();
+  });
+
+  btnImportImg.addEventListener("click", () => {
+    fileInput.value = "";
+    fileInput.click();
+  });
+
+  fileInput.addEventListener("change", () => {
+    const archivo = fileInput.files && fileInput.files[0];
+    if (!archivo) return;
+
+    if (!archivo.type.startsWith("image/")) {
+      imgStatus.textContent = "Selecciona un archivo de imagen válido.";
+      return;
+    }
+
+    const lector = new FileReader();
+    lector.onload = () => {
+      const dataUrl = typeof lector.result === "string" ? lector.result : "";
+      if (!dataUrl) return;
+      if (dataUrl.length > MAX_DATA_URL_CHARS) {
+        imgStatus.textContent = "Imagen algo pesada: puede fallar al guardar en localStorage.";
+      } else {
+        imgStatus.textContent = `Importada: ${archivo.name}`;
+      }
+      inputLogo.value = dataUrl;
+      actualizarVistaPrevia();
+    };
+    lector.onerror = () => {
+      imgStatus.textContent = "No se pudo leer la imagen.";
+    };
+    lector.readAsDataURL(archivo);
+  });
+
+  btnResetAdjust.addEventListener("click", () => {
+    inputScale.value = DEFAULTS.logoEscala;
+    inputOffsetX.value = DEFAULTS.logoOffsetX;
+    inputOffsetY.value = DEFAULTS.logoOffsetY;
+    inputFit.value = DEFAULTS.logoFit;
+    actualizarVistaPrevia();
+  });
+
+  [inputScale, inputFit, inputOffsetX, inputOffsetY].forEach((ctrl) => {
+    ctrl.addEventListener("input", actualizarVistaPrevia);
+    ctrl.addEventListener("change", actualizarVistaPrevia);
   });
 
   card.querySelector("#bsm-preset-bard").addEventListener("click", () => {
     inputName.value = DEFAULTS.nombre;
     inputLogo.value = DEFAULTS.logoUrl;
-    previewImg.src = DEFAULTS.logoUrl;
-  });
-
-  card.querySelector("#bsm-preset-gemini").addEventListener("click", () => {
-    inputName.value = "aguacate";
-    inputLogo.value = "https://www.gstatic.com/lamda/images/gemini_sparkle_4g_512_lt_f94943af3be039176192d.svg";
-    previewImg.src = inputLogo.value;
+    inputScale.value = DEFAULTS.logoEscala;
+    inputOffsetX.value = DEFAULTS.logoOffsetX;
+    inputOffsetY.value = DEFAULTS.logoOffsetY;
+    inputFit.value = DEFAULTS.logoFit;
+    imgStatus.textContent = "";
+    inputAccent.value = DEFAULTS.colorAcento;
+    inputSize.value = DEFAULTS.tamanoInput;
+    inputFont.value = DEFAULTS.fuenteTexto;
+    actualizarVistaPrevia();
   });
 
   const cerrar = () => overlay.remove();
@@ -764,18 +1178,39 @@ function abrirMenuSecreto(opciones = {}) {
   card.querySelector("#bsm-save").addEventListener("click", () => {
     const nombreLimpio = (inputName.value || "").trim() || DEFAULTS.nombre;
     const logoLimpio = (inputLogo.value || "").trim();
+    const ajusteLimpio = normalizarAjusteLogo({
+      logoEscala: inputScale.value,
+      logoOffsetX: inputOffsetX.value,
+      logoOffsetY: inputOffsetY.value,
+      logoFit: inputFit.value
+    });
+    const colorLimpio = inputAccent.value || DEFAULTS.colorAcento;
+    const tamanoLimpio = (inputSize.value || "").trim() || DEFAULTS.tamanoInput;
+    const fuenteLimpia = inputFont.value || DEFAULTS.fuenteTexto;
 
     if (modoSkill) {
+      if (baseActual.nombre && baseActual.nombre !== nombreLimpio && baseActual.nombre !== "Gemini") {
+        nombresAnteriores.add(baseActual.nombre);
+      }
       const claveFinal = obtenerClaveSkillActual();
       identidadesSkills[claveFinal] = {
         nombre: nombreLimpio,
-        logoUrl: logoLimpio
+        logoUrl: logoLimpio,
+        ...ajusteLimpio,
+        colorAcento: colorLimpio,
+        tamanoInput: tamanoLimpio,
+        fuenteTexto: fuenteLimpia
       };
       guardarIdentidadesSkills(identidadesSkills);
+      registrarNombresDeSkillsComoAnteriores();
     } else {
       guardarConfigGlobal({
         nombre: nombreLimpio,
-        logoUrl: logoLimpio
+        logoUrl: logoLimpio,
+        ...ajusteLimpio,
+        colorAcento: colorLimpio,
+        tamanoInput: tamanoLimpio,
+        fuenteTexto: fuenteLimpia
       });
     }
 
